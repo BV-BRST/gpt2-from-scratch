@@ -43,9 +43,10 @@ class CausalSelfAttention(nn.Module): #5
         #input inflation
         qkv = self.c_attn(x) #nn.Linear always acts on the last component
         q, k, v = qkv.split(self.n_emb, dim = -1)
-        q = q.view(B, self.nh, T, self.hs)
-        k = k.view(B, self.nh, T, self.hs)
-        v = v.view(B, self.nh, T, self.hs)
+        #split into multiple non-interacting heads
+        q = q.view(B, T, self.nh, self.hs).transpose(1,2) #(B, T, C)--> (B, nh, T, hs)
+        k = k.view(B, T, self.nh, self.hs).transpose(1,2)
+        v = v.view(B, T, self.nh, self.hs).transpose(1,2)
         #normalized qk pairing
         aff = q @ k.tanspose(-2,-1) * (1.0 / math.sqrt(k.size(-1)))
         #add causal mask
