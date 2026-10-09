@@ -1,0 +1,2 @@
+The theory of neural networks is simple: There are two kinds of information—the first being information being generated in the brain, i.e. information being processed in the neocortex (the part of the brain that processes large numbers of sensory information). The second kind is the
+Parameters: 124439808
