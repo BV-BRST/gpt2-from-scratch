@@ -138,7 +138,28 @@ class GPT(nn.Module): #2
         self.lm_head = nn.Linear(conf.n_emb, conf.vocab_size, bias = False) 
         
         
-    @classmethod
+    def forward(self, idx):
+        #connecting the above architechtures
+        #idx: (B, T) taking values in [1,conf.vocab_size], T \leq block_size
+        B, T = idx.size()
+        tok_emb = self.transformer.wte(idx) # (B,T,C)
+        #pos: (T) taking values in [1, T], to train on the GPU
+        pos = torch.arange(T, dtype = torch.long, device = idx.device)
+        pos_emb = self.transformer.wpe(pos) # (T,C)
+        x = tok_emb + pos_emb # (B,T,C) boardcasting
+        
+        for block in self.transformer.h:
+            x = block(x) # (B,T,C) attention block
+            
+        x = self.transformer.ln_f(x) # (B,T,C) final layernorm
+
+        logits = self.lm_head(x)  # (B,T,vocab_size) classifier output logits at T+1 for all b \in B
+        return logits
+
+        
+        
+        
+    @classmethod #6
     def from_pretrained(cls, model_type):
         """Loads pretrained GPT-2 model weights from huggingface"""
         assert model_type in {'gpt2', 'gpt2-medium', 'gpt2-large', 'gpt2-xl'}
@@ -188,6 +209,10 @@ class GPT(nn.Module): #2
         return model
 
 #-------------------------
-model = GPT.from_pretrained('gpt2')
-print("didn't crash yay!")
+"""
+    testing if hf model weights load successfully
+    model = GPT.from_pretrained('gpt2')
+    print("didn't crash yay!")
+"""
+
 
