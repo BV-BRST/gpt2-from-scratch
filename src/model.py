@@ -102,10 +102,9 @@ class Block(nn.Module): #3
         return x
 
 
-
-@dataclass 
 #@dataclass is a Python decorator that automatically generates common methods for a class, such as __init__, __repr__, and __eq__.
 #It is particularly useful when a class primarily stores data.
+@dataclass 
 class GPTConfig: #1
     """
         #To be aligned with 124M model
@@ -243,7 +242,7 @@ x = tokens.to(device) #input idx to be forward
 # Generation. size of x is (B,T) = (5,4)
 torch.manual_seed(42) # set the seed to 42
 torch.cuda.manual_seed(42)
-while x.size(1)< max_length:
+while x.size(1) < max_length:
     #forward to through model to get logits
     with torch.no_grad(): #context manager, telling we will not call .backward()
         # since GPT inherit from nn.Module, 
