@@ -137,7 +137,7 @@ class GPT(nn.Module): #2
         self.lm_head = nn.Linear(conf.n_emb, conf.vocab_size, bias = False) 
         
         
-    def forward(self, idx):
+    def forward(self, idx, targets = None):
         #connecting the above architechtures
         #idx: (B, T) taking values in [1,conf.vocab_size], T \leq block_size
         B, T = idx.size()
@@ -153,7 +153,11 @@ class GPT(nn.Module): #2
         x = self.transformer.ln_f(x) # (B,T,C) final layernorm
 
         logits = self.lm_head(x)  # (B,T,vocab_size) classifier output logits at T+1 for all b \in B
-        return logits
+        
+        loss = None
+        if targets is not None:
+            loss = F.cross_entropy(logits.view(-1, logits.size(-1)), targets.view(-1)) # flattening logits: (B,T,vocab_size) -> (B*T,vocab_size) and targets: (B,T) -> (B*T,)
+        return logits, loss
 
         
         

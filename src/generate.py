@@ -30,9 +30,10 @@ y = buf[1:].view(B, T)
 config = GPTConfig()
 model = GPT(config) # use random initialization
 model.to(device)
-logits = model(x) #(B,T,vocab_size)
+logits, loss = model(x, y) #(B,T,vocab_size)
 
-print(logits.shape)
+print(f"The loss of random initialized neural network is {loss}")
+# sanity check of a reasonable loss: -ln(1/vocab_size) \approx 10.82
 import sys; sys.exit(0)
 
 # prefix tokens as prompt
@@ -44,7 +45,7 @@ tokens = torch.tensor(tokens, dtype = torch.long) #(T,) , wrapped as torch tenso
 tokens = tokens.unsqueeze(0).repeat(num_return_sequences,1) #(B,T)# 5 identical copies in a batch
 x = tokens.to(device) #input idx to be forward
 
-# generate \ size of x is (B,T) = (5,4)
+# generate! size of x is (B,T) = (5,4)
 torch.manual_seed(42) # set the seed to 42
 torch.cuda.manual_seed(42)
 while x.size(1) < max_length:
