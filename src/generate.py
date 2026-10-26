@@ -32,7 +32,7 @@ model = GPT(config) # use random initialization
 model.to(device)
 logits, loss = model(x, y) #(B,T,vocab_size)
 
-print(f"The loss of random initialized neural network is {loss}")
+print(f"The loss of randomly initialized neural network is {loss}")
 # sanity check of a reasonable loss: -ln(1/vocab_size) \approx 10.82
 import sys; sys.exit(0)
 
