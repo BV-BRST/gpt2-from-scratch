@@ -16,6 +16,11 @@ elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
     device = "mps"
 print(f"using device: {device}")
 
+# fix a seed for reproducibility
+torch.manual_seed(1337)
+if torch.cuda.is_available():
+    torch.cuda.manual_seed(1337)
+
 #9: get data loader
 train_loader = DataLoaderLite(
     file="input.txt",
