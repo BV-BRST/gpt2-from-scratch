@@ -4,6 +4,8 @@ from torch.nn import functional as F
 
 from model import GPT, GPTConfig
 
+from data_loader import DataLoaderLite
+
 #8 traning phase
 
 # autodetect the device
@@ -14,18 +16,12 @@ elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
     device = "mps"
 print(f"using device: {device}")
 
-#get a data batch
-import tiktoken #from oai
-enc = tiktoken.get_encoding('gpt2')
-with open('input.txt','r') as f:
-    text = f.read()
-text = text[:1000]
-tokens = enc.encode(text)
-B, T = 4, 32 # for debugging
-buf = torch.tensor(tokens[:B*T + 1])
-buf = buf.to(device) # return pointer to a new memory on the device
-x = buf[:-1].view(B, T)
-y = buf[1:].view(B, T)
+#9: get data loader
+train_loader = DataLoaderLite(
+    file="input.txt",
+    B=4,
+    T=32,
+)
 
 # get logits
 config = GPTConfig()
@@ -37,11 +33,13 @@ model.to(device)
 optimizer = torch.optim.AdamW(model.parameters(),lr=3e-4)
 for i in range(10):
     optimizer.zero_grad()
+    x, y = train_loader.next_batch() # from batch
+    x, y = x.to(device), y.to(device) # shift to device
     logits, loss = model(x, y)
     loss.backward() # always += gradients
     optimizer.step() # update model parameters 
     print(f"step {i}, loss = {loss.item()}") # loss is a scalar tensor in device, loss.item() gets it back to float and lives in cpu.
-    # overfitting the single B*T batch
+    # first learn to set logits of rare tokens in data to -\infty
 
 
 print(f"The loss of randomly initialized neural network is {loss}")

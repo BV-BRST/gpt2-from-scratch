@@ -136,6 +136,21 @@ class GPT(nn.Module): #2
         #finial linear classifier, output logits
         self.lm_head = nn.Linear(conf.n_emb, conf.vocab_size, bias = False) 
         
+        # weight sharing/tying scheme
+        # saving 768 * 50257 /124M \approx 30% parameters
+        self.transformer.wte.weight = self.lm_head.weight # copy the reference pointing to the address of lm_head.weight, then wte.weight becomes orphaned and get cleaned up by torch
+        
+        """
+            Shape convention in torch
+            Layer                                  Weight shape
+            nn.Embedding(num_embeddings, dim)      (num_embeddings, dim)
+            nn.Linear(in_features, out_features)    (out_features, in_features)
+            nn.Conv2d(in_channels, out_channels, k) (out_channels, in_channels/groups, kH, kW)
+            nn.LayerNorm(normalized_shape)          normalized_shape
+            nn.BatchNorm1d(num_features)            (num_features,)
+        """
+        
+        
         
     def forward(self, idx, targets = None):
         #connecting the above architechtures
