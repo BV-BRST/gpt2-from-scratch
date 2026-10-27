@@ -6,6 +6,8 @@ from model import GPT, GPTConfig
 
 from data_loader import DataLoaderLite
 
+import time
+
 #8 traning phase
 
 # autodetect the device
@@ -16,29 +18,49 @@ elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
     device = "mps"
 print(f"using device: {device}")
 
+# fix a seed for reproducibility
+torch.manual_seed(1337)
+if torch.cuda.is_available():
+    torch.cuda.manual_seed(1337)
+
 #9: get data loader
 train_loader = DataLoaderLite(
     file="input.txt",
-    B=4,
-    T=32,
+    B=16,
+    T=1024, # maximal seq len in gpt2
 )
 
-# get logits
-config = GPTConfig()
+# set lower precision
+torch.set_float32_matmul_precision('high') # TF32 precision for matrix multiplication for newer gpu running on tensor cores kernel
+
+# load model
+config = GPTConfig(vocab_size=50304) # override to have a nice number # adding fake tokens to have large exponent of 2
 model = GPT(config) # use random initialization
 model.to(device)
-#logits, loss = model(x, y) #(B,T,vocab_size)
+model = torch.compile(model) # enable kernel fusion on gpu # 'compiler of nn' # always use unless debugging # 2.6X 
 
 # optimizer
 optimizer = torch.optim.AdamW(model.parameters(),lr=3e-4)
+
+# training loop
 for i in range(10):
-    optimizer.zero_grad()
+    t0 = time.time() # timing the code
     x, y = train_loader.next_batch() # from batch
     x, y = x.to(device), y.to(device) # shift to device
-    logits, loss = model(x, y)
+    optimizer.zero_grad()
+    
+    with torch.autocast(device_type = device, dtype = torch.bfloat16):
+        # only works for Ampere where BF16 is available) # 3X
+        logits, loss = model(x, y)
+        # import code; code.interact(local=locals()) # truncate here to inspect variables
     loss.backward() # always += gradients
-    optimizer.step() # update model parameters 
-    print(f"step {i}, loss = {loss.item()}") # loss is a scalar tensor in device, loss.item() gets it back to float and lives in cpu.
+    optimizer.step() # update model parameters
+    torch.cuda.synchronize() # wait for work scheduled to gpu done
+    t1 = time.time()
+    dt = (t1 - t0) * 1000 #time difference in milisecs
+    tokens_per_sec = (train_loader.B * train_loader.T) / (t1 - t0) # training throughput
+    
+    print(f"step {i}, loss = {loss.item()}, dt = {dt:.2f}ms") # loss is a scalar tensor in device, loss.item() gets it back to float and lives in cpu.
     # first learn to set logits of rare tokens in data to -\infty
 
 

@@ -24,6 +24,7 @@ class CausalSelfAttention(nn.Module): #5
         self.c_attn  =  nn.Linear(conf.n_emb, 3 * conf.n_emb)
         #output projection
         self.c_proj  =  nn.Linear(conf.n_emb, conf.n_emb)
+        self.c_proj.RES_SCALE_INIT = True
         # in GPT-2(124M), C = n_emd = 768, nh = 12, hs = 64
         self.n_emb = conf.n_emb 
         self.nh = conf.n_head
@@ -48,6 +49,7 @@ class CausalSelfAttention(nn.Module): #5
         k = k.view(B, T, self.nh, self.hs).transpose(1,2)
         v = v.view(B, T, self.nh, self.hs).transpose(1,2)
         
+        """
         #normalized qk pairing
         aff = q @ k.transpose(-2,-1) * (1.0 / math.sqrt(k.size(-1)))
         #add causal mask
@@ -55,10 +57,11 @@ class CausalSelfAttention(nn.Module): #5
             self.bias[:, :, :T, :T] == 0,
             float("-inf")
         )
-        att = F.softmax(masked_aff, dim = -1)
+        att = F.softmax(masked_aff, dim = -1) # attention matrix, never get materialized in FlashAttension
         #@ acts on last component/index by default
         y = att @ v #(B, nh, T, T) @ (B, nh, T, hs)--> (B, nh, T, hs)
-        #y = F.scaled_dot_product_attention(q, k, v, is_causal=True) # flash attention
+        """
+        y = F.scaled_dot_product_attention(q, k, v, is_causal=True) # FlashAttention # 1.27X
         
         #concatenate heads
         y = y.transpose(1,2).contiguous().view(B, T, C)
@@ -76,6 +79,7 @@ class MLP(nn.Module): #4
         #just historical quirk, changing overtime
         self.gelu       = nn.GELU(approximate = 'tanh') 
         self.c_proj     = nn.Linear(4 * conf.n_emb, conf.n_emb)
+        self.c_proj.RES_SCALE_INIT = True # flag for residual normalization
 
     def forward(self, x):
         #sandwich
@@ -150,7 +154,21 @@ class GPT(nn.Module): #2
             nn.BatchNorm1d(num_features)            (num_features,)
         """
         
-        
+        #10  init params as gpt2 (124M)
+        self.apply(self._init_weights) # apply self._init_weights to all nn modules in __init__
+         
+    def _init_weights(self, module):
+        if isinstance(module, nn.Linear):
+            std = 0.02 # hardcode 0.02 \approx 1/\sqrt(d_in)
+            if hasattr(module, 'RES_SCALE_INIT'):
+                std *= (2 * self.conf.n_layer) ** -0.5 # two residual streams per block
+                # scale down self.c_proj(x) before entering into residual pathway
+            torch.nn.init.normal_(module.weight, mean = 0.0, std = std)
+            if module.bias is not None:
+                torch.nn.init.zeros_(module.bias)
+        elif isinstance(module, nn.Embedding):
+            torch.nn.init.normal_(module.weight, mean = 0.0, std = 0.02)
+        # nn.LayerNorm is by default
         
     def forward(self, idx, targets = None):
         #connecting the above architechtures
