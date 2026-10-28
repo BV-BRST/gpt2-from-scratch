@@ -3,6 +3,9 @@ __pycache__/
 *.pyc
 .DS_Store
 
+# Tests
+*.ipynb
+
 # Downloaded datasets
 data/
 *.bin
