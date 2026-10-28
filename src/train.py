@@ -8,6 +8,8 @@ from data_loader import DataLoaderLite
 
 import time
 
+import math
+
 #8 traning phase
 
 # autodetect the device
@@ -39,11 +41,29 @@ model = GPT(config) # use random initialization
 model.to(device)
 model = torch.compile(model) # enable kernel fusion on gpu # 'compiler of nn' # always use unless debugging # 2.6X 
 
+max_lr = 6e-4 # gpt-3 Small
+min_lr = max_lr * 0.1
+warmup_steps = 10
+max_steps = 50
+# lr scheduler
+def get_lr(it):
+    # 1) linear warmup for warmup_steps steps
+    if it < warmup_steps:
+        return max_lr * (it+1) / warmup_steps
+    # 2) if it > lr_decay_iters, returm minimal lr
+    if it > max_steps:
+        return min_lr
+    # 3) cosine decay in between
+    decay_ratio = (it - warmup_steps) / (max_steps - warmup_steps)
+    assert 0 <= decay_ratio <= 1
+    decay_rate = 0.5 * (1.0 + math.cos(math.pi * decay_ratio)) # starts at 1 and goes to 0
+    return min_lr + decay_rate * (max_lr - min_lr)
+
 # optimizer
-optimizer = torch.optim.AdamW(model.parameters(),lr=3e-4)
+optimizer = torch.optim.AdamW(model.parameters(),lr=3e-4, betas = (0.9, 0.95), eps = 1e-8) # gpt-3 hparas
 
 # training loop
-for i in range(10):
+for step in range(max_steps):
     t0 = time.time() # timing the code
     x, y = train_loader.next_batch() # from batch
     x, y = x.to(device), y.to(device) # shift to device
@@ -54,24 +74,33 @@ for i in range(10):
         logits, loss = model(x, y)
         # import code; code.interact(local=locals()) # truncate here to inspect variables
     loss.backward() # always += gradients
+    norm = torch.nn.utils.clip_grad_norm_(model.parameters(),1.0) # global norm clipping, return the originial norm to be visualized. If it is climbing or get a spike, issue in stability
+    
+    # set learning rate decay and step forward
+    lr = get_lr(step)
+    for param_group in optimizer.param_groups:
+        param_group["lr"] = lr
     optimizer.step() # update model parameters
-    torch.cuda.synchronize() # wait for work scheduled to gpu done
+    
+    if device == "cuda":
+        torch.cuda.synchronize() # wait for work scheduled to gpu done
     t1 = time.time()
     dt = (t1 - t0) * 1000 #time difference in milisecs
-    tokens_per_sec = (train_loader.B * train_loader.T) / (t1 - t0) # training throughput
+    token_processed = train_loader.B * train_loader.T
+    tokens_per_sec = token_processed / dt # training throughput
     
-    print(f"step {i}, loss = {loss.item()}, dt = {dt:.2f}ms") # loss is a scalar tensor in device, loss.item() gets it back to float and lives in cpu.
+    print(f"step {step:4d} | loss = {loss.item():.6f} | lr = {lr:.4e} | norm = {norm:.4f} | dt = {dt:.2f}ms") # loss is a scalar tensor in device, loss.item() gets it back to float and lives in cpu.
     # first learn to set logits of rare tokens in data to -\infty
-
-
-print(f"The loss of randomly initialized neural network is {loss}")
-# sanity check of a reasonable loss: -ln(1/vocab_size) \approx 10.82
+    
 import sys; sys.exit(0)
 
+# print(f"The loss of randomly initialized neural network is {loss}")
+# sanity check of a reasonable loss: -ln(1/vocab_size) \approx 10.82
 
 
 
 
+#--------------------------------------------
 
 # prefix tokens as prompt
 model.eval()
