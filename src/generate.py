@@ -34,7 +34,7 @@ logits, loss = model(x, y) #(B,T,vocab_size)
 
 print(f"The loss of randomly initialized neural network is {loss}")
 # sanity check of a reasonable loss: -ln(1/vocab_size) \approx 10.82
-import sys; sys.exit(0)
+# import sys; sys.exit(0)
 
 # prefix tokens as prompt
 model.eval()
@@ -61,10 +61,10 @@ while x.size(1) < max_length:
         #very inefficient way of sampling
         next_logits = logits[:,-1,:] #(B,vocab_size)
         probs = F.softmax(next_logits,dim = 1) #(B,vocab_size)
-        topk_probs, topk_indices = torch.topk(probs, 50, dim = 1) #(B,topkvoc)avoid sampling rare tokens by clipping 
-        ix = torch.multinomial(topk_probs, num_samples=1) #(B,1), auto normalization
+        topk_probs, topk_indices = torch.topk(probs, 50, dim = 1) # (B,k=50) avoid sampling rare tokens by clipping 
+        ix = torch.multinomial(topk_probs, num_samples=1) # (B,1), ix \in range(k) auto normalization
         #send back to actual token indices
-        next_token = torch.gather(topk_indices, dim = 1, index = ix)  #(B,1)
+        next_token = topk_indices.gather(dim = -1, index = ix)  # (B,1)
         x = torch.cat((x,next_token), dim = 1) #(B,T+1)
         
 # print the generation result

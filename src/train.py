@@ -15,7 +15,7 @@ import math
 # autodetect the device
 device = "cpu"
 if torch.cuda.is_available():
-    divice = "cuda"
+    device = "cuda"
 elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
     device = "mps"
 print(f"using device: {device}")
@@ -86,11 +86,11 @@ for step in range(max_steps):
     if device == "cuda":
         torch.cuda.synchronize() # wait for work scheduled to gpu done
     t1 = time.time()
-    dt = (t1 - t0) * 1000 #time difference in milisecs
+    dt =  t1 - t0  # time difference in seconds
     token_processed = train_loader.B * train_loader.T
     tokens_per_sec = token_processed / dt # training throughput
     
-    print(f"step {step:4d} | loss = {loss.item():.6f} | lr = {lr:.4e} | norm = {norm:.4f} | dt = {dt:.2f}ms") # loss is a scalar tensor in device, loss.item() gets it back to float and lives in cpu.
+    print(f"step {step:4d} | loss = {loss.item():.6f} | lr = {lr:.4e} | norm = {norm:.4f} | dt = {dt * 1000:.2f}ms") # loss is a scalar tensor in device, loss.item() gets it back to float and lives in cpu.
     # first learn to set logits of rare tokens in data to -\infty
     
 import sys; sys.exit(0)
@@ -120,7 +120,7 @@ while x.size(1) < max_length:
     with torch.no_grad(): #context manager, telling we will not call .backward()
         # since GPT inherit from nn.Module, 
         # and model.__call__(x) invokes model.forward(x).
-        logits = model(x) # (B,T,vocab_size)
+        logits, _ = model(x) # (B,T,vocab_size)
         #"The"      → prediction after "The"
         #"cat"      → prediction after "The cat"
         #"sat"      → prediction after "The cat sat"

@@ -172,10 +172,10 @@ class GPT(nn.Module): #2
         
     def forward(self, idx, targets = None):
         #connecting the above architechtures
-        #idx: (B, T) taking values in [1,conf.vocab_size], T \leq block_size
+        #idx: (B, T) taking values in range(conf.vocab_size), T \leq block_size
         B, T = idx.size()
         tok_emb = self.transformer.wte(idx) # (B,T,C)
-        #pos: (T) taking values in [1, T], to train on the GPU
+        # pos: (T) taking values in range(T), pos[i] = i to train on the GPU
         pos = torch.arange(T, dtype = torch.long, device = idx.device)
         pos_emb = self.transformer.wpe(pos) # (T,C)
         x = tok_emb + pos_emb # (B,T,C) boardcasting
@@ -253,9 +253,10 @@ class GPT(nn.Module): #2
         param_dict = {pn: p for pn, p in param_dict.items() if p.requires_grad} # .items() returns an iterable of key, value pairs.
         decay_params = [p for n, p in param_dict.items() if p.dim() >= 2]
         nondecay_params = [p for n, p in param_dict.items() if p.dim() < 2]
+        # scalars do not weight decay. Say baises
         optim_groups = [
             {'params': decay_params, 'weight_decay': weight_decay},
-            {'params': nondecay_params, 'weight_decay': 1.0}
+            {'params': nondecay_params, 'weight_decay': 0.0}
         ]
         num_decay_params = sum(p.numel() for p in decay_params)
         num_nondecay_params = sum(p.numel() for p in nondecay_params)
@@ -265,7 +266,7 @@ class GPT(nn.Module): #2
         fused_available = 'fused' in inspect.signature(torch.optim.AdamW).parameters # available for newer PyTorch
         use_fused = fused_available and 'cuda' in device
         print(f"using fused AdamW: {use_fused}")
-        optimizer = torch.optim.AdamW(optim_groups, lr = learning_rate, betas = (0.9, 0.95), eps = 1e-8)
+        optimizer = torch.optim.AdamW(optim_groups, lr = learning_rate, betas = (0.9, 0.95), eps = 1e-8, fused = use_fused)
         return optimizer
         
         
