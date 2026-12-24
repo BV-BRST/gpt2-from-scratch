@@ -38,7 +38,7 @@ if ddp:
     ddp_world_size = int(os.environ['WORLD_SIZE'])
     device = f'cuda:{ddp_local_rank}'
     torch.cuda.set_device(device)
-    master_process = (ddp_rank == 0) # this process will do logging, checkpointing, etc.
+    master_process = (ddp_rank == 0) # boolean flag for master process, which will do logging, checkpointing, etc.
 else:
     # vanilla, non-DDP run
     ddp_rank = 0
@@ -122,6 +122,7 @@ optimizer = raw_model.configure_optimizers(weight_decay=0.1, learning_rate=6e-4,
 
 
 
+device_type = torch.device(device).type
 
 # training loop
 for step in range(max_steps):
@@ -131,7 +132,12 @@ for step in range(max_steps):
     for micro_step in range(grad_accum_steps):
         x, y = train_loader.next_batch() # from batch
         x, y = x.to(device), y.to(device) # shift to device
-        with torch.autocast(device_type = device, dtype = torch.bfloat16):
+        
+        if ddp:
+            # only synchronize gradients at the last micro step, beforhand just accumulating grads individually
+            model.require_backward_grad_sync = (micro_step == grad_accum_steps - 1)
+            
+        with torch.autocast(device_type = device_type, dtype = torch.bfloat16):
             # only works for Ampere where BF16 is available) # 3X
             # enables automatic mixed precision
             
@@ -139,11 +145,6 @@ for step in range(max_steps):
             loss = loss / grad_accum_steps # noramlized microbatch loss
             loss_accum += loss.detach() # accumulated loss for the ~0.5M batch # detach from computation graph
             # import code; code.interact(local=locals()) # truncate here to inspect variables
-            
-            if ddp:
-                # only do all_reduce at the last micro step, beforhand just accumulating grads individually
-                model.require_backward_grad_sync = (micro_step == grad_accum_steps - 1)
-                
             loss.backward() # always += gradients 
             
         if ddp:
@@ -158,15 +159,15 @@ for step in range(max_steps):
         param_group["lr"] = lr
     optimizer.step() # update model parameters
     
-    if device == "cuda":
+    if device_type == "cuda":
         torch.cuda.synchronize() # wait for work scheduled to gpu done
     t1 = time.time()
     dt =  t1 - t0  # time difference in seconds
     token_processed = train_loader.B * train_loader.T * grad_accum_steps * ddp_world_size
     tokens_per_sec = token_processed / dt # training throughput
-    
-    print(f"step {step:4d} | loss = {loss_accum.item():.6f} | lr = {lr:.4e} | norm = {norm:.4f} | dt = {dt * 1000:.2f}ms") # loss is a scalar tensor in device, loss.item() gets it back to float and lives in cpu.
-    # first learn to set logits of rare tokens in data to -\infty
+    if master_process:
+        print(f"step {step:4d} | loss = {loss_accum.item():.6f} | lr = {lr:.4e} | norm = {norm:.4f} | dt = {dt * 1000:.2f}ms") # loss is a scalar tensor in device, loss.item() gets it back to float and lives in cpu.
+        # first learn to set logits of rare tokens in data to -\infty
     
 if ddp:
     destroy_process_group()
