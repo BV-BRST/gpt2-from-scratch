@@ -247,6 +247,7 @@ class GPT(nn.Module): #2
 
         return model
     
+    #11: set up gpt-3 optimizer
     def configure_optimizers(self, weight_decay, learning_rate, device):
         # adding weight_decay and fused AdamW (if available)
         param_dict = {pn: p for pn, p in self.named_parameters()}

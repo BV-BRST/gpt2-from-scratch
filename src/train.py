@@ -25,11 +25,22 @@ torch.manual_seed(1337)
 if torch.cuda.is_available():
     torch.cuda.manual_seed(1337)
 
+#12: gradient accumulation to simulate large batch size
+total_batch_size = 524288 # = 2**19, ~0.5M, in number of tokens
+B = 16 # micro batch size, limited by the gpu capacity
+T = 1024 # sequence length
+assert total_batch_size % (B * T) == 0 
+grad_accum_steps = total_batch_size // (B * T) # 32
+print(f"total desired batch size: {total_batch_size}")
+print(f"=> calculated gradient accumulation steps: {grad_accum_steps}")
+
+
 #9: get data loader
 train_loader = DataLoaderLite(
     file="input.txt",
-    B=16,
-    T=1024, # maximal seq len in gpt2
+    B=B, # set B = 488 = 0.5e6/1024 gpu will explode. 
+          # To fit, use gradient accumulation to simulate any batch size
+    T=T, # maximal seq len in gpt2
 )
 
 # set lower precision
@@ -59,22 +70,27 @@ def get_lr(it):
     decay_rate = 0.5 * (1.0 + math.cos(math.pi * decay_ratio)) # starts at 1 and goes to 0
     return min_lr + decay_rate * (max_lr - min_lr)
 
-# optimizer
+# optimize!
 optimizer = model.configure_optimizers(weight_decay=0.1, learning_rate=6e-4, device=device) # gpt-3 hparas
-#optimizer = torch.optim.AdamW(model.parameters(),lr=3e-4, betas = (0.9, 0.95), eps = 1e-8)
+# optimizer = torch.optim.AdamW(model.parameters(),lr=3e-4, betas = (0.9, 0.95), eps = 1e-8)
 
 # training loop
 for step in range(max_steps):
     t0 = time.time() # timing the code
-    x, y = train_loader.next_batch() # from batch
-    x, y = x.to(device), y.to(device) # shift to device
-    optimizer.zero_grad()
-    
-    with torch.autocast(device_type = device, dtype = torch.bfloat16):
-        # only works for Ampere where BF16 is available) # 3X
-        logits, loss = model(x, y)
-        # import code; code.interact(local=locals()) # truncate here to inspect variables
-    loss.backward() # always += gradients
+    optimizer.zero_grad() # clear previous gradients
+    loss_accum = 0.0
+    for micro_step in range(grad_accum_steps):
+        x, y = train_loader.next_batch() # from batch
+        x, y = x.to(device), y.to(device) # shift to device
+        with torch.autocast(device_type = device, dtype = torch.bfloat16):
+            # only works for Ampere where BF16 is available) # 3X
+            # enables automatic mixed precision
+            
+            logits, loss = model(x, y)  # forward pass, the computational graph associated with \calL and certain intermediate values obtained during the forward pass are prepared for backward gradient computation
+            loss = loss / grad_accum_steps
+            loss_accum += loss.detach() # detach from computation graph
+            # import code; code.interact(local=locals()) # truncate here to inspect variables
+        loss.backward() # always += gradients 
     norm = torch.nn.utils.clip_grad_norm_(model.parameters(),1.0) # global norm clipping, return the originial norm to be visualized. If it is climbing or get a spike, issue in stability
     
     # set learning rate decay and step forward
@@ -87,10 +103,10 @@ for step in range(max_steps):
         torch.cuda.synchronize() # wait for work scheduled to gpu done
     t1 = time.time()
     dt =  t1 - t0  # time difference in seconds
-    token_processed = train_loader.B * train_loader.T
+    token_processed = train_loader.B * train_loader.T * grad_accum_steps
     tokens_per_sec = token_processed / dt # training throughput
     
-    print(f"step {step:4d} | loss = {loss.item():.6f} | lr = {lr:.4e} | norm = {norm:.4f} | dt = {dt * 1000:.2f}ms") # loss is a scalar tensor in device, loss.item() gets it back to float and lives in cpu.
+    print(f"step {step:4d} | loss = {loss_accum.item():.6f} | lr = {lr:.4e} | norm = {norm:.4f} | dt = {dt * 1000:.2f}ms") # loss is a scalar tensor in device, loss.item() gets it back to float and lives in cpu.
     # first learn to set logits of rare tokens in data to -\infty
     
 import sys; sys.exit(0)
