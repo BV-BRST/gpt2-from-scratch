@@ -12,14 +12,48 @@ import math
 
 #8 traning phase
 
-# autodetect the device
-device = "cpu"
-if torch.cuda.is_available():
-    device = "cuda"
-elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-    device = "mps"
-print(f"using device: {device}")
+# -----------------------------------------------
+# simple launch:
+# python train.py
+# DDP launch for e.g. 8 GPUs in 1 node:
+# torchrun --standalone -- nproc_per_node=8 train.py
 
+# each gpu run the following codes in completely parallel fasion
+
+
+#13: set up ddp
+import os
+from torch.distributed import init_process_group, destroy_process_group
+from torch.nn.parallel import DistributedDataParallel as DDP
+import torch.distributed as dist
+
+# torchrun command sets the env variables RANK,LOCAL_RANK, and WORLD_SIZE
+ddp = int(os.environ.get('RANK',-1)) != -1 # ddp runing flag # -1 the default value
+if ddp:
+    # demands CUDA
+    assert torch.cuda.is_available(), "for now i think we need CUDA for DDP"
+    init_process_group(backend = 'nccl')
+    ddp_rank = int(os.environ['RANK'])
+    ddp_local_rank = int(os.environ['LOCAL_RANK'])
+    ddp_world_size = int(os.environ['WORLD_SIZE'])
+    device = f'cuda:{ddp_local_rank}'
+    torch.cuda.set_device(device)
+    master_process = (ddp_rank == 0) # this process will do logging, checkpointing, etc.
+else:
+    # vanilla, non-DDP run
+    ddp_rank = 0
+    ddp_local_rank = 0
+    ddp_world_size = 1
+    master_process = True
+    # autodetect the device
+    device = "cpu"
+    if torch.cuda.is_available():
+        device = "cuda"
+    elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        device = "mps"
+    print(f"using device: {device}")
+        
+    
 # fix a seed for reproducibility
 torch.manual_seed(1337)
 if torch.cuda.is_available():
@@ -30,9 +64,15 @@ total_batch_size = 524288 # = 2**19, ~0.5M, in number of tokens
 B = 16 # micro batch size, limited by the gpu capacity
 T = 1024 # sequence length
 assert total_batch_size % (B * T) == 0 
-grad_accum_steps = total_batch_size // (B * T) # 32
-print(f"total desired batch size: {total_batch_size}")
-print(f"=> calculated gradient accumulation steps: {grad_accum_steps}")
+grad_accum_steps = total_batch_size // (B * T * ddp_world_size) # 32/8 = 4
+if master_process:
+    print(f"total desired batch size: {total_batch_size}")
+    print(f"=> calculated gradient accumulation steps: {grad_accum_steps}")
+
+# debug GPUs
+#print("I am GPU ", ddp_rank)
+#print("Bye")
+#import sys; sys.exit(0)
 
 
 #9: get data loader
@@ -41,7 +81,9 @@ train_loader = DataLoaderLite(
     B=B, # set B = 488 = 0.5e6/1024 gpu will explode. 
           # To fit, use gradient accumulation to simulate any batch size
     T=T, # maximal seq len in gpt2
-)
+    process_rank = ddp_rank,
+    num_processes = ddp_world_size)
+
 
 # set lower precision
 torch.set_float32_matmul_precision('high') # TF32 precision for matrix multiplication for newer gpu running on tensor cores kernel
@@ -51,6 +93,10 @@ config = GPTConfig(vocab_size=50304) # override to have a nice number # adding f
 model = GPT(config) # use random initialization
 model.to(device)
 model = torch.compile(model) # enable kernel fusion on gpu # 'compiler of nn' # always use unless debugging # 2.6X 
+if ddp:
+    # wrap the model for ddp features, only changes backward passes, e.g. call all_reduce to get average of grad across devices
+    model = DDP(model, device_ids=[ddp_local_rank])
+raw_model = model.module if ddp else model # always contains the unwrapped model
 
 max_lr = 6e-4 # gpt-3 Small
 min_lr = max_lr * 0.1
@@ -71,8 +117,11 @@ def get_lr(it):
     return min_lr + decay_rate * (max_lr - min_lr)
 
 # optimize!
-optimizer = model.configure_optimizers(weight_decay=0.1, learning_rate=6e-4, device=device) # gpt-3 hparas
+optimizer = raw_model.configure_optimizers(weight_decay=0.1, learning_rate=6e-4, device=device) # gpt-3 hparas
 # optimizer = torch.optim.AdamW(model.parameters(),lr=3e-4, betas = (0.9, 0.95), eps = 1e-8)
+
+
+
 
 # training loop
 for step in range(max_steps):
@@ -87,10 +136,20 @@ for step in range(max_steps):
             # enables automatic mixed precision
             
             logits, loss = model(x, y)  # forward pass, the computational graph associated with \calL and certain intermediate values obtained during the forward pass are prepared for backward gradient computation
-            loss = loss / grad_accum_steps
-            loss_accum += loss.detach() # detach from computation graph
+            loss = loss / grad_accum_steps # noramlized microbatch loss
+            loss_accum += loss.detach() # accumulated loss for the ~0.5M batch # detach from computation graph
             # import code; code.interact(local=locals()) # truncate here to inspect variables
-        loss.backward() # always += gradients 
+            
+            if ddp:
+                # only do all_reduce at the last micro step, beforhand just accumulating grads individually
+                model.require_backward_grad_sync = (micro_step == grad_accum_steps - 1)
+                
+            loss.backward() # always += gradients 
+            
+        if ddp:
+            # average loss_accum across divices and deposit the same result on each devices since it's not tracked by DDP() automatically
+            dist.all_reduce(loss_accum, op=dist.ReduceOp.AVG)
+            
     norm = torch.nn.utils.clip_grad_norm_(model.parameters(),1.0) # global norm clipping, return the originial norm to be visualized. If it is climbing or get a spike, issue in stability
     
     # set learning rate decay and step forward
@@ -103,12 +162,15 @@ for step in range(max_steps):
         torch.cuda.synchronize() # wait for work scheduled to gpu done
     t1 = time.time()
     dt =  t1 - t0  # time difference in seconds
-    token_processed = train_loader.B * train_loader.T * grad_accum_steps
+    token_processed = train_loader.B * train_loader.T * grad_accum_steps * ddp_world_size
     tokens_per_sec = token_processed / dt # training throughput
     
     print(f"step {step:4d} | loss = {loss_accum.item():.6f} | lr = {lr:.4e} | norm = {norm:.4f} | dt = {dt * 1000:.2f}ms") # loss is a scalar tensor in device, loss.item() gets it back to float and lives in cpu.
     # first learn to set logits of rare tokens in data to -\infty
     
+if ddp:
+    destroy_process_group()
+
 import sys; sys.exit(0)
 
 # print(f"The loss of randomly initialized neural network is {loss}")
