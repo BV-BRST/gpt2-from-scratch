@@ -61,7 +61,8 @@ if torch.cuda.is_available():
 
 #12: gradient accumulation to simulate large batch size
 total_batch_size = 524288 # = 2**19, ~0.5M, in number of tokens
-B = 16 # micro batch size, limited by the gpu capacity
+B = 16 # micro batch size, limited by the gpu capacity 
+# if B=64 say on 8xA100, 64*1024*8=2**19, no grad accum needed
 T = 1024 # sequence length
 assert total_batch_size % (B * T) == 0 
 grad_accum_steps = total_batch_size // (B * T * ddp_world_size) # 32/8 = 4
@@ -82,7 +83,9 @@ train_loader = DataLoaderLite(
           # To fit, use gradient accumulation to simulate any batch size
     T=T, # maximal seq len in gpt2
     process_rank = ddp_rank,
-    num_processes = ddp_world_size)
+    num_processes = ddp_world_size,
+    split = 'train'
+    )
 
 
 # set lower precision
@@ -100,8 +103,9 @@ raw_model = model.module if ddp else model # always contains the unwrapped model
 
 max_lr = 6e-4 # gpt-3 Small
 min_lr = max_lr * 0.1
-warmup_steps = 10
-max_steps = 50
+warmup_steps = 715 # 375e6 / 2**19 
+max_steps = 19073 # 10e9 / 2**19 for 1 epoch of finweb-edu10B
+# if 330ms, will run 19073*0.33/60/60 ~1.7h
 # lr scheduler
 def get_lr(it):
     # 1) linear warmup for warmup_steps steps

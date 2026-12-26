@@ -4,7 +4,11 @@ from torch.nn import functional as F
 
 from model import GPT, GPTConfig
 
-#8 traning phase
+# purposes:
+# 1. Sanity-check the loss of a randomly initialized GPT-2.
+# 2. Implement autoregressive text generation using top-k sampling.
+
+# 8: Prepare a training batch and sanity-check the initial loss
 
 # autodetect the device
 device = "cpu"
