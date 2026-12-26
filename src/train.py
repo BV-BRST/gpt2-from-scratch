@@ -183,13 +183,11 @@ for step in range(max_steps):
         tokens = tokens.unsqueeze(0).repeat(num_return_sequences,1) #(B,T)# 5 identical copies in a batch
         xgen = tokens.to(device) # input idx to be forward
         
+
         # set up sampling rng independent from the one used for training to avoid mixing
         sample_rng = torch.Generator(device=device_type) 
         sample_rng.manual_seed(42 + ddp_rank)
-
-        # generate! size of x is (B,T) = (5,4)
-        torch.manual_seed(42) # set the seed to 42
-        torch.cuda.manual_seed(42)
+        # generate!
         while xgen.size(1) < max_length:
             # forward to through model to get logits
             with torch.no_grad(): # context manager, telling we will not call .backward()
@@ -204,7 +202,8 @@ for step in range(max_steps):
                 next_logits = logits[:,-1,:] # (B,V)
                 probs = F.softmax(next_logits,dim = 1) # (B,V)
                 topk_probs, topk_indices = torch.topk(probs, 50, dim = 1) # (B,V_topk) avoid sampling rare tokens by clipping 
-                ix = torch.multinomial(topk_probs, num_samples=1) # (B,1), auto normalization
+                ix = torch.multinomial(topk_probs, num_samples=1,generator=sample_rng) # (B,1), auto normalization
+                # Without an explicit generator argument, torch.multinomial() automatically uses the global RNG seed 1337.
                 # send back to actual token indices
                 next_token = torch.gather(topk_indices, dim = 1, index = ix)  # (B,1)
                 xgen = torch.cat((xgen,next_token), dim = 1) # (B,T+1)
@@ -244,7 +243,7 @@ for step in range(max_steps):
             # average loss_accum across divices and deposit the same result on each devices since it's not tracked by DDP() automatically
             dist.all_reduce(loss_accum, op=dist.ReduceOp.AVG)
             
-    norm = torch.nn.utils.clip_grad_norm_(model.parameters(),1.0) # global norm clipping, return the originial norm to be visualized. If it is climbing or get a spike, issue occurs in stability
+    norm = torch.nn.utils.clip_grad_norm_(model.parameters(),1.0) # global norm clipping, return the originial norm to be visualized. If it is climbing or get a spike, stability issues occur
     
     # set learning rate decay and step forward
     lr = get_lr(step)
