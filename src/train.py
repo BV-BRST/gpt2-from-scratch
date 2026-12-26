@@ -24,7 +24,7 @@ import math
 #13: set up ddp
 import os
 from torch.distributed import init_process_group, destroy_process_group
-from torch.nn.parallel import DistributedDataParallel as DDP
+from torch.nn.parallel import DistributedDataParallel as DDP # to wrap the model
 import torch.distributed as dist
 
 # torchrun command sets the env variables RANK,LOCAL_RANK, and WORLD_SIZE
@@ -59,6 +59,8 @@ torch.manual_seed(1337)
 if torch.cuda.is_available():
     torch.cuda.manual_seed(1337)
 
+enc = tiktoken.get_encoding("gpt2") # get gpt-2 bpe encoder
+
 #12: gradient accumulation to simulate large batch size
 total_batch_size = 524288 # = 2**19, ~0.5M, in number of tokens
 B = 16 # micro batch size, limited by the gpu capacity 
@@ -76,7 +78,7 @@ if master_process:
 #import sys; sys.exit(0)
 
 
-#9: get data loader
+#9: get data loaders
 train_loader = DataLoaderLite(
     file="input.txt",
     B=B, # set B = 488 = 0.5e6/1024 gpu will explode. 
@@ -85,6 +87,16 @@ train_loader = DataLoaderLite(
     process_rank = ddp_rank,
     num_processes = ddp_world_size,
     split = 'train'
+    )
+
+val_loader = DataLoaderLite(
+    file="input.txt",
+    B=B, # set B = 488 = 0.5e6/1024 gpu will explode. 
+          # To fit, use gradient accumulation to simulate any batch size
+    T=T, # maximal seq len in gpt2
+    process_rank = ddp_rank,
+    num_processes = ddp_world_size,
+    split = 'val'
     )
 
 
@@ -100,8 +112,9 @@ if ddp:
     # wrap the model for ddp features, only changes backward passes, e.g. call all_reduce to get average of grad across devices
     model = DDP(model, device_ids=[ddp_local_rank])
 raw_model = model.module if ddp else model # always contains the unwrapped model
+# model and raw_model share the same underlying parameters
 
-max_lr = 6e-4 # gpt-3 Small
+max_lr = 6e-4 # used by gpt-3 Small
 min_lr = max_lr * 0.1
 warmup_steps = 715 # 375e6 / 2**19 
 max_steps = 19073 # 10e9 / 2**19 for 1 epoch of finweb-edu10B
@@ -128,9 +141,85 @@ optimizer = raw_model.configure_optimizers(weight_decay=0.1, learning_rate=6e-4,
 
 device_type = torch.device(device).type
 
+
+# ---------------------------------------------------------------------------
+
 # training loop
 for step in range(max_steps):
     t0 = time.time() # timing the code
+    
+    # once in a while evaluate our validation loss to prevent overfitting
+    if step % 250 == 0:
+        model.eval()
+        val_loader.reset()
+        with torch.no_grad(): # no backward pass
+            val_loss_accum = 0.0
+            val_loss_steps = 20
+            for _ in range(val_loss_steps):
+                x, y = val_loader.next_batch()
+                x, y = x.to(device), y.to(device)
+            with torch.autocast(device_type = device_type, dtype = torch.bfloat16):
+                logits, loss = model(x, y)  
+            loss = loss / val_loss_steps
+            val_loss_accum += loss.detach() 
+        if ddp:
+            dist.all_reduce(val_loss_accum, op=dist.ReduceOp.AVG)
+        if master_process:
+            print(f"validation loss:{val_loss_accum.item():.4f}")
+
+
+    # once in a while generate from the model (except noisy step 0)
+    # disabled due to incompatiblity with torch.compile
+    # if disable torch.compile, this code works
+    # gpt-6.3 astra says: Training uses fixed input dimensions, whereas autoregressive generation continually changes the sequence length. 
+    # Changing shapes can trigger recompilation, introducing significant overhead. PyTorch supports dynamic shapes, although recompilation can still occur.
+    # one possible fix is to generate without torch.compile
+    if step > 0 and step % 250 == 0:
+        model.eval()
+        num_return_sequences = 4
+        max_length = 30
+        tokens = enc.encode("Hello, I'm a language model,") #list of integers
+        tokens = torch.tensor(tokens, dtype = torch.long) #(T,) , wrapped as torch tensor, T = 4
+        tokens = tokens.unsqueeze(0).repeat(num_return_sequences,1) #(B,T)# 5 identical copies in a batch
+        xgen = tokens.to(device) # input idx to be forward
+        
+        # set up sampling rng independent from the one used for training to avoid mixing
+        sample_rng = torch.Generator(device=device_type) 
+        sample_rng.manual_seed(42 + ddp_rank)
+
+        # generate! size of x is (B,T) = (5,4)
+        torch.manual_seed(42) # set the seed to 42
+        torch.cuda.manual_seed(42)
+        while xgen.size(1) < max_length:
+            # forward to through model to get logits
+            with torch.no_grad(): # context manager, telling we will not call .backward()
+                # since GPT inherit from nn.Module, 
+                # and model.__call__(x) invokes model.forward(x).
+                logits, _ = model(xgen) # (B,T,V)
+                # "The"      → prediction after "The"
+                # "cat"      → prediction after "The cat"
+                # "sat"      → prediction after "The cat sat"
+                # only the last predicetion is relavent
+                # very inefficient way of sampling
+                next_logits = logits[:,-1,:] # (B,V)
+                probs = F.softmax(next_logits,dim = 1) # (B,V)
+                topk_probs, topk_indices = torch.topk(probs, 50, dim = 1) # (B,V_topk) avoid sampling rare tokens by clipping 
+                ix = torch.multinomial(topk_probs, num_samples=1) # (B,1), auto normalization
+                # send back to actual token indices
+                next_token = torch.gather(topk_indices, dim = 1, index = ix)  # (B,1)
+                xgen = torch.cat((xgen,next_token), dim = 1) # (B,T+1)
+                
+        # print the generation result
+        for i in range(num_return_sequences):
+            tokens = xgen[i, :max_length].tolist()
+            decoded = enc.decode(tokens)
+            #print(">", decoded)
+            print(f"rank {ddp_rank} sample {i}: {decoded}")
+        
+    
+    
+    # train for each step (do one step of the optimization)
+    model.train()
     optimizer.zero_grad() # clear previous gradients
     loss_accum = 0.0
     for micro_step in range(grad_accum_steps):
@@ -155,7 +244,7 @@ for step in range(max_steps):
             # average loss_accum across divices and deposit the same result on each devices since it's not tracked by DDP() automatically
             dist.all_reduce(loss_accum, op=dist.ReduceOp.AVG)
             
-    norm = torch.nn.utils.clip_grad_norm_(model.parameters(),1.0) # global norm clipping, return the originial norm to be visualized. If it is climbing or get a spike, issue in stability
+    norm = torch.nn.utils.clip_grad_norm_(model.parameters(),1.0) # global norm clipping, return the originial norm to be visualized. If it is climbing or get a spike, issue occurs in stability
     
     # set learning rate decay and step forward
     lr = get_lr(step)
@@ -175,52 +264,5 @@ for step in range(max_steps):
     
 if ddp:
     destroy_process_group()
-
-import sys; sys.exit(0)
-
-# print(f"The loss of randomly initialized neural network is {loss}")
-# sanity check of a reasonable loss: -ln(1/vocab_size) \approx 10.82
-
-
-
-
-#--------------------------------------------
-
-# prefix tokens as prompt
-model.eval()
-num_return_sequences = 5
-max_length = 30
-tokens = enc.encode("Hello, I'm") #list of integers
-tokens = torch.tensor(tokens, dtype = torch.long) #(T,) , wrapped as torch tensor, T = 4
-tokens = tokens.unsqueeze(0).repeat(num_return_sequences,1) #(B,T)# 5 identical copies in a batch
-x = tokens.to(device) #input idx to be forward
-
-# generate! size of x is (B,T) = (5,4)
-torch.manual_seed(42) # set the seed to 42
-torch.cuda.manual_seed(42)
-while x.size(1) < max_length:
-    #forward to through model to get logits
-    with torch.no_grad(): #context manager, telling we will not call .backward()
-        # since GPT inherit from nn.Module, 
-        # and model.__call__(x) invokes model.forward(x).
-        logits, _ = model(x) # (B,T,vocab_size)
-        #"The"      → prediction after "The"
-        #"cat"      → prediction after "The cat"
-        #"sat"      → prediction after "The cat sat"
-        #only the last predicetion is relavent
-        #very inefficient way of sampling
-        next_logits = logits[:,-1,:] #(B,vocab_size)
-        probs = F.softmax(next_logits,dim = 1) #(B,vocab_size)
-        topk_probs, topk_indices = torch.topk(probs, 50, dim = 1) #(B,topkvoc)avoid sampling rare tokens by clipping 
-        ix = torch.multinomial(topk_probs, num_samples=1) #(B,1), auto normalization
-        #send back to actual token indices
-        next_token = torch.gather(topk_indices, dim = 1, index = ix)  #(B,1)
-        x = torch.cat((x,next_token), dim = 1) #(B,T+1)
-        
-# print the generation result
-for i in range(num_return_sequences):
-    tokens = x[i, :max_length].tolist()
-    decoded = enc.decode(tokens)
-    print(">", decoded)
     
     

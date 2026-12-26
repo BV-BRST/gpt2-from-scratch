@@ -12,6 +12,7 @@ else:
 
 
 def load_tokens(filename):
+    # shards consist of np arrays, convert to pytorch arrays
     npt = np.load(filename) # uint16 2**16-1 = 65535 > 50256 # NumPy tokens
     npt = npt.astype(np.int32) # intermediate type for compatibility.
     ptt = torch.tensor(npt, dtype=torch.long) # PyTorch tokens
