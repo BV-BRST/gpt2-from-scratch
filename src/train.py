@@ -201,10 +201,10 @@ for step in range(max_steps):
             for _ in range(val_loss_steps):
                 x, y = val_loader.next_batch()
                 x, y = x.to(device), y.to(device)
-            with torch.autocast(device_type = device_type, dtype = torch.bfloat16):
-                logits, loss = model(x, y)  
-            loss = loss / val_loss_steps
-            val_loss_accum += loss.detach() 
+                with torch.autocast(device_type = device_type, dtype = torch.bfloat16):
+                    logits, loss = model(x, y)  
+                loss = loss / val_loss_steps
+                val_loss_accum += loss.detach() 
         if ddp:
             dist.all_reduce(val_loss_accum, op=dist.ReduceOp.AVG)
         if master_process:
@@ -229,6 +229,7 @@ for step in range(max_steps):
                 
                 
     # once in a while evaluate hellaswag
+    # work badly with torch.compile()
     if step % 250 == 0 or last_step:
         num_correct_norm = 0
         num_total = 0
