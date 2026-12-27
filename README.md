@@ -1,5 +1,7 @@
 # GPT-2 From Scratch
 
+This project explores the complete lifecycle of a GPT-style language model, from building the Transformer architecture and importing reference weights to training from random initialization, evaluating checkpoints, and generating text.
+
 To understand how GPT-2 (124M) learns to predict the next token, I followed Andrej Karpathy’s lecture [Let’s reproduce GPT-2 (124M)](https://www.youtube.com/watch?v=l8pRSuU81PU) and adapted the PyTorch code from his [build-nanogpt](https://github.com/karpathy/build-nanogpt) repository.
 
 I split Karpathy’s [training script](https://github.com/karpathy/build-nanogpt/blob/master/train_gpt2.py) into separate modules for the [model](src/model.py), [data loader](src/data_loader.py), and [training loop](src/train.py). I also added a [small CPU test](tests/testTinyConfig.py) and adapted the plotting code from his [notebook](https://github.com/karpathy/build-nanogpt/blob/master/play.ipynb) into a [command-line tool](src/plot_losses.py).
