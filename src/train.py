@@ -174,7 +174,7 @@ optimizer = raw_model.configure_optimizers(weight_decay=0.1, learning_rate=6e-4,
 # log: train loss, val loss and HellaSwag accuracy
 log_dir = "log"
 os.makedirs(log_dir, exist_ok=True)
-log_file = os.path.join(log_dir, "log.txt") # This line only constructs a string.
+log_file = os.path.join(log_dir, f"log.txt") # This line only constructs a string.
 with open(log_file, "w") as f:
     # If the file does not exist, it creates it.
     # If the file already exists, it clears its contents.
@@ -211,6 +211,21 @@ for step in range(max_steps):
             print(f"validation loss:{val_loss_accum.item():.4f}")
             with open(log_file, "a") as f:
                 f.write(f"{step} val {val_loss_accum.item():.4f}\n")
+                
+            if step > 0 and (step % 5000 == 0 or last_step):
+                # optionally write model checkpoints
+                checkpoint_path = os.path.join(log_dir, f"model_{step:05d}.pt")
+                checkpoint = {
+                    'model': raw_model.state_dict(), # collects the model's weights and other parameters into a dictionary, ~500MB for our 124M model
+                    'config': raw_model.config,
+                    'step': step,
+                    'val_loss': val_loss_accum.item()
+                }
+                # if you wanted to more exactly resume training
+                # you might also want to add optimizer.state_dict() ~1GB [costing x3 disk memory for AdamW] and rng seeds etc..
+                # Saving the optimizer state is standard practice for long-running training jobs, despite the additional storage cost.
+                # e.g. for evalutaing checkpoints more thoroughly through eleuther harness
+                torch.save(checkpoint, checkpoint_path)
                 
                 
     # once in a while evaluate hellaswag
@@ -273,7 +288,8 @@ for step in range(max_steps):
             with torch.no_grad(): # context manager, telling we will not call .backward()
                 # since GPT inherit from nn.Module, 
                 # and model.__call__(x) invokes model.forward(x).
-                logits, _ = model(xgen) # (B,T,V)
+                with torch.autocast(device_type = device_type, dtype = torch.bfloat16): 
+                    logits, _ = model(xgen) # (B,T,V)
                 # "The"      → prediction after "The"
                 # "cat"      → prediction after "The cat"
                 # "sat"      → prediction after "The cat sat"
